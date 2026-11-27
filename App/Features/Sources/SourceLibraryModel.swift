@@ -109,6 +109,10 @@ final class SourceLibraryModel: ObservableObject {
 
     func load() async {
         guard sources.isEmpty else { return }
+        await reload()
+    }
+
+    func reload() async {
         isWorking = true
         defer { isWorking = false }
         do {

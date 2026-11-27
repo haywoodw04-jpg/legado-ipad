@@ -9,6 +9,7 @@ struct ApplicationSettingsTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = ApplicationSettingsStore(defaults: defaults)
         #expect(store.settings == ApplicationSettings())
+        #expect(store.settings.ignoreCertificateErrors == false)
         var value = ApplicationSettings()
         value.userAgent = "  Test Browser  "
         value.timeoutSeconds = 60

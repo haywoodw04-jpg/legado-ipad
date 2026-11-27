@@ -12,19 +12,24 @@ struct ReaderScrollView: UIViewRepresentable {
     let onPositionChanged: (Int, Int) -> Void
     let onRetainChapters: (Set<Int>) -> Void
     let onOpenComments: (Int) -> Void
+    var pageCommandBridge: ReaderPageCommandBridge? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     func makeUIView(context: Context) -> ReaderScrollCollectionView {
-        context.coordinator.makeView()
+        let view = context.coordinator.makeView()
+        context.coordinator.bindCommandBridge()
+        return view
     }
 
     func updateUIView(_ view: ReaderScrollCollectionView, context: Context) {
         context.coordinator.parent = self
+        context.coordinator.bindCommandBridge()
         context.coordinator.update(view)
     }
 
     static func dismantleUIView(_ view: ReaderScrollCollectionView, coordinator: Coordinator) {
+        coordinator.unbindCommandBridge()
         coordinator.displayLink?.invalidate()
         view.viewportChanged = nil
     }
@@ -366,6 +371,29 @@ struct ReaderScrollView: UIViewRepresentable {
             if next >= maximum - 0.5, !reachedEnd {
                 reachedEnd = true
                 parent.configuration.onReachedEnd(parent.configuration.readerPosition)
+            }
+        }
+
+        func bindCommandBridge() {
+            parent.pageCommandBridge?.onTurnPage = { [weak self] direction in
+                self?.scrollByPage(direction)
+            }
+        }
+
+        func unbindCommandBridge() {
+            parent.pageCommandBridge?.onTurnPage = nil
+        }
+
+        func scrollByPage(_ direction: Int) {
+            guard let view, view.bounds.height > 0 else { return }
+            let step = max(view.bounds.height * 0.88, 120)
+            let maxY = max(view.contentSize.height + view.contentInset.bottom - view.bounds.height, 0)
+            let targetY = min(max(view.contentOffset.y + CGFloat(direction) * step, 0), maxY)
+            if abs(targetY - view.contentOffset.y) > 0.5 {
+                view.setContentOffset(CGPoint(x: 0, y: targetY), animated: true)
+                scheduleReport()
+            } else {
+                parent.onNeedChapters(direction > 0 ? 1 : -1)
             }
         }
     }

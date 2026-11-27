@@ -109,6 +109,7 @@ struct ReaderTextView: UIViewRepresentable {
     let onTapAction: (Int) -> Void
     var holdsDisplayedPage = false
     var chapterGeneration = 0
+    var pageCommandBridge: ReaderPageCommandBridge? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -145,6 +146,7 @@ struct ReaderTextView: UIViewRepresentable {
         context.coordinator.installDisplayLink(for: view)
         context.coordinator.installGestures(on: view)
         context.coordinator.updateInteractionMode(on: view, isScrollMode: effectivePageAnimation == 3)
+        context.coordinator.bindCommandBridge()
         return view
     }
 
@@ -152,6 +154,7 @@ struct ReaderTextView: UIViewRepresentable {
         let wasHoldingPage = context.coordinator.parent.holdsDisplayedPage
         let chapterChanged = context.coordinator.parent.chapterGeneration != chapterGeneration
         context.coordinator.parent = self
+        context.coordinator.bindCommandBridge()
         if holdsDisplayedPage {
             if !wasHoldingPage { context.coordinator.holdDisplayedPage() }
             return
@@ -434,6 +437,7 @@ struct ReaderTextView: UIViewRepresentable {
         }
 
         func invalidate() {
+            unbindCommandBridge()
             layoutGeneration &+= 1
             resetAutoPage()
             displayLink?.invalidate()
@@ -885,6 +889,18 @@ struct ReaderTextView: UIViewRepresentable {
 
         @objc private func swiped(_ gesture: UISwipeGestureRecognizer) {
             turnPage(gesture.direction == .left ? 1 : -1)
+        }
+
+        @MainActor
+        func bindCommandBridge() {
+            parent.pageCommandBridge?.onTurnPage = { [weak self] direction in
+                self?.turnPage(direction)
+            }
+        }
+
+        @MainActor
+        func unbindCommandBridge() {
+            parent.pageCommandBridge?.onTurnPage = nil
         }
 
         func turnPage(_ direction: Int) {

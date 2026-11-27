@@ -2,8 +2,40 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct RootTabView: View {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @EnvironmentObject private var sourceLibrary: SourceLibraryModel
-    private enum Tab: Hashable { case bookshelf, explore, statistics, my }
+    private enum Tab: Hashable, CaseIterable, Identifiable {
+        case bookshelf, explore, statistics, my
+
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .bookshelf: "书架"
+            case .explore: "发现"
+            case .statistics: "统计"
+            case .my: "我的"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .bookshelf: "book"
+            case .explore: "safari"
+            case .statistics: "chart.bar"
+            case .my: "person"
+            }
+        }
+
+        var selectedIcon: String {
+            switch self {
+            case .bookshelf: "book.fill"
+            case .explore: "safari.fill"
+            case .statistics: "chart.bar.fill"
+            case .my: "person.fill"
+            }
+        }
+    }
     @State private var selection: Tab
     @State private var showsDemoReader = false
     @State private var didOpenDemoReader = false
@@ -31,79 +63,7 @@ struct RootTabView: View {
     }
 
     var body: some View {
-        TabView(selection: $selection) {
-            ReadingNavigationStack {
-                Group {
-                    if ProcessInfo.processInfo.arguments.contains("-uiDemoSourceSwitch") {
-                        SourceSwitchView(
-                            book: DemoContent.books[0],
-                            sources: DemoContent.sources,
-                            demoCandidates: DemoContent.sourceSwitchCandidates
-                        ) { _, _ in true }
-                    } else if ProcessInfo.processInfo.arguments.contains("-uiDemoBookDetail") {
-                        BookDetailView(
-                            demoBook: DemoContent.books[0],
-                            source: DemoContent.sources[0],
-                            chapters: DemoContent.readerChapters
-                        )
-                    } else if requestedDemoPage == "search" {
-                        SearchView(initialKeyword: automationSearchKeyword)
-                    } else if requestedDemoPage == "sources" {
-                        SourceManagementView()
-                    } else if requestedDemoPage == "rss" {
-                        RSSHomeView()
-                    } else if requestedDemoPage == "rss-photo" {
-                        RSSPhotoView(value: "data:image/png;base64,", source: RssSource(sourceUrl: "https://appearance.invalid", sourceName: "图片外观检查"))
-                    } else {
-                        BookshelfView()
-                    }
-                }
-                .readingNavigationDestination(isPresented: $showsDemoReader) {
-                    ReaderView(
-                        demoBook: DemoContent.books[0],
-                        chapters: DemoContent.readerChapters,
-                        initialIndex: 0,
-                        content: DemoContent.readerText
-                    )
-                }
-                .task {
-                    guard !didOpenDemoReader else { return }
-                    didOpenDemoReader = true
-                    showsDemoReader = ProcessInfo.processInfo.arguments.contains("-uiDemoReader")
-                }
-            }
-                .tabItem { Label("书架", systemImage: selection == .bookshelf ? "book.fill" : "book").environment(\.symbolVariants, .none) }
-                .tag(Tab.bookshelf)
-
-            ReadingNavigationStack { ExploreView() }
-                .tabItem { Label("发现", systemImage: "safari").environment(\.symbolVariants, .none) }
-                .tag(Tab.explore)
-
-            ReadingNavigationStack { ReadingStatisticsView() }
-                .tabItem { Label("统计", systemImage: selection == .statistics ? "chart.bar.fill" : "chart.bar").environment(\.symbolVariants, .none) }
-                .tag(Tab.statistics)
-
-            ReadingNavigationStack {
-                if ProcessInfo.processInfo.arguments.contains("-uiDemoRules") {
-                    ReplaceRuleManagementView()
-                } else if ProcessInfo.processInfo.arguments.contains("-uiDemoHistory") {
-                    ReadingHistoryView()
-                } else if ProcessInfo.processInfo.arguments.contains("-uiDemoFiles") {
-                    FileManagementView()
-                } else if ProcessInfo.processInfo.arguments.contains("-uiDemoOtherSettings") {
-                    OtherSettingsView()
-                } else if ProcessInfo.processInfo.arguments.contains("-uiDemoAbout") {
-                    AboutView()
-                } else if ProcessInfo.processInfo.arguments.contains("-uiDemoLogs") {
-                    DiagnosticLogView()
-                } else {
-                    SettingsView()
-                }
-            }
-                .tabItem { Label("我的", systemImage: "person").environment(\.symbolVariants, .none) }
-                .tag(Tab.my)
-        }
-        .readingTabBarBackground()
+        rootNavigation
         .preferredColorScheme(themeMode == "2" ? .dark : (themeMode == "1" || themeMode == "3" ? .light : nil))
         .transaction { transaction in
             if themeMode == "3" { transaction.animation = nil }
@@ -130,6 +90,129 @@ struct RootTabView: View {
         .toggleStyle(SwitchToggleStyle(tint: ReadingTheme.toggleTint))
     }
 
+    @ViewBuilder
+    private var rootNavigation: some View {
+        if horizontalSizeClass == .regular {
+            if #available(iOS 16.0, *), !ReadingCompatibility.usesLegacyUI {
+                NavigationSplitView {
+                    List(Tab.allCases, selection: Binding<Tab?>(
+                        get: { selection },
+                        set: { if let next = $0 { selection = next } }
+                    )) { tab in
+                        Label(tab.title, systemImage: selection == tab ? tab.selectedIcon : tab.icon)
+                            .tag(tab)
+                    }
+                    .listStyle(.sidebar)
+                    .navigationTitle(AppIdentity.name)
+                } detail: {
+                    switch selection {
+                    case .bookshelf: bookshelfTabContent
+                    case .explore: exploreTabContent
+                    case .statistics: statisticsTabContent
+                    case .my: myTabContent
+                    }
+                }
+                .navigationSplitViewStyle(.balanced)
+            } else {
+                compactTabView
+            }
+        } else {
+            compactTabView
+        }
+    }
+
+    private var compactTabView: some View {
+        TabView(selection: $selection) {
+            bookshelfTabContent
+                .tabItem { Label("书架", systemImage: selection == .bookshelf ? "book.fill" : "book").environment(\.symbolVariants, .none) }
+                .tag(Tab.bookshelf)
+
+            exploreTabContent
+                .tabItem { Label("发现", systemImage: "safari").environment(\.symbolVariants, .none) }
+                .tag(Tab.explore)
+
+            statisticsTabContent
+                .tabItem { Label("统计", systemImage: selection == .statistics ? "chart.bar.fill" : "chart.bar").environment(\.symbolVariants, .none) }
+                .tag(Tab.statistics)
+
+            myTabContent
+                .tabItem { Label("我的", systemImage: "person").environment(\.symbolVariants, .none) }
+                .tag(Tab.my)
+        }
+        .readingTabBarBackground()
+    }
+
+    private var bookshelfTabContent: some View {
+        ReadingNavigationStack {
+            Group {
+                if ProcessInfo.processInfo.arguments.contains("-uiDemoSourceSwitch") {
+                    SourceSwitchView(
+                        book: DemoContent.books[0],
+                        sources: DemoContent.sources,
+                        demoCandidates: DemoContent.sourceSwitchCandidates
+                    ) { _, _ in true }
+                } else if ProcessInfo.processInfo.arguments.contains("-uiDemoBookDetail") {
+                    BookDetailView(
+                        demoBook: DemoContent.books[0],
+                        source: DemoContent.sources[0],
+                        chapters: DemoContent.readerChapters
+                    )
+                } else if requestedDemoPage == "search" {
+                    SearchView(initialKeyword: automationSearchKeyword)
+                } else if requestedDemoPage == "sources" {
+                    SourceManagementView()
+                } else if requestedDemoPage == "rss" {
+                    RSSHomeView()
+                } else if requestedDemoPage == "rss-photo" {
+                    RSSPhotoView(value: "data:image/png;base64,", source: RssSource(sourceUrl: "https://appearance.invalid", sourceName: "图片外观检查"))
+                } else {
+                    BookshelfView()
+                }
+            }
+            .readingNavigationDestination(isPresented: $showsDemoReader) {
+                ReaderView(
+                    demoBook: DemoContent.books[0],
+                    chapters: DemoContent.readerChapters,
+                    initialIndex: 0,
+                    content: DemoContent.readerText
+                )
+            }
+            .task {
+                guard !didOpenDemoReader else { return }
+                didOpenDemoReader = true
+                showsDemoReader = ProcessInfo.processInfo.arguments.contains("-uiDemoReader")
+            }
+        }
+    }
+
+    private var exploreTabContent: some View {
+        ReadingNavigationStack { ExploreView() }
+    }
+
+    private var statisticsTabContent: some View {
+        ReadingNavigationStack { ReadingStatisticsView() }
+    }
+
+    private var myTabContent: some View {
+        ReadingNavigationStack {
+            if ProcessInfo.processInfo.arguments.contains("-uiDemoRules") {
+                ReplaceRuleManagementView()
+            } else if ProcessInfo.processInfo.arguments.contains("-uiDemoHistory") {
+                ReadingHistoryView()
+            } else if ProcessInfo.processInfo.arguments.contains("-uiDemoFiles") {
+                FileManagementView()
+            } else if ProcessInfo.processInfo.arguments.contains("-uiDemoOtherSettings") {
+                OtherSettingsView()
+            } else if ProcessInfo.processInfo.arguments.contains("-uiDemoAbout") {
+                AboutView()
+            } else if ProcessInfo.processInfo.arguments.contains("-uiDemoLogs") {
+                DiagnosticLogView()
+            } else {
+                SettingsView()
+            }
+        }
+    }
+
     private var requestedDemoPage: String? {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "-uiDemoTab"), arguments.indices.contains(index + 1) else {
@@ -148,6 +231,7 @@ struct RootTabView: View {
 
 private struct BookshelfView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @EnvironmentObject private var library: BookLibraryModel
     @EnvironmentObject private var sources: SourceLibraryModel
     @State private var showsLocalImporter = false
@@ -164,7 +248,7 @@ private struct BookshelfView: View {
     }
     @State private var showsGroupManager = false
     @State private var showsBookOrder = false
-    @AppStorage("bookshelfLayout") private var bookshelfLayout = "grid3"
+    @AppStorage("bookshelfLayout") private var bookshelfLayout = UIDevice.current.userInterfaceIdiom == .pad ? "gridAuto" : "grid3"
     @AppStorage("bookshelfSort") private var bookshelfSort = 0
 
     private var selectedGroup: BookGroup {
@@ -216,7 +300,7 @@ private struct BookshelfView: View {
                             }
                             bookshelfSummary
                             if bookshelfLayout.hasPrefix("grid") {
-                                LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 24) {
+                                LazyVGrid(columns: gridColumns(for: geometry.size.width), alignment: .leading, spacing: 24) {
                                     ForEach(displayedBooks) { book in
                                         BookshelfBookLink(book: book, compact: false, grid: true) { open(book) }
                                     }
@@ -239,7 +323,8 @@ private struct BookshelfView: View {
             }
         }
         .background(ReadingTheme.canvas)
-        .navigationBarHidden(true)
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarHidden(horizontalSizeClass != .regular)
         .readingNavigationDestination(isPresented: Binding(
             get: { readerDestination != nil }, set: { if !$0 { readerDestination = nil } }
         )) {
@@ -339,7 +424,7 @@ private struct BookshelfView: View {
             }
             Spacer()
             HStack(spacing: 0) {
-                Button { bookshelfLayout = "grid3" } label: {
+                Button { bookshelfLayout = horizontalSizeClass == .regular ? "gridAuto" : "grid3" } label: {
                     Image(systemName: "square.grid.2x2.fill")
                         .foregroundStyle(bookshelfLayout.hasPrefix("grid") ? ReadingTheme.accent : .secondary)
                         .frame(width: 44, height: 44)
@@ -391,6 +476,7 @@ private struct BookshelfView: View {
                     ))
                 }
                 Menu("书架布局", systemImage: "square.grid.2x2") {
+                    layoutButton("自动列数", value: "gridAuto")
                     layoutButton("列表", value: "list")
                     layoutButton("紧凑列表", value: "compact")
                     ForEach(2...6, id: \.self) { count in
@@ -432,10 +518,19 @@ private struct BookshelfView: View {
         }
     }
 
-    private var gridColumns: [GridItem] {
-        let count = Int(bookshelfLayout.dropFirst(4)) ?? 3
+    private func gridColumns(for width: CGFloat) -> [GridItem] {
         let maximum = dynamicTypeSize.isAccessibilitySize ? 2 : 6
-        return Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: max(2, min(count, maximum)))
+        let count: Int
+        if bookshelfLayout == "gridAuto" {
+            let available = max(width - 48, 280)
+            let targetWidth: CGFloat = horizontalSizeClass == .regular ? 165 : 112
+            let spacing: CGFloat = horizontalSizeClass == .regular ? 20 : 16
+            count = Int((available + spacing) / (targetWidth + spacing))
+        } else {
+            count = Int(bookshelfLayout.dropFirst(4)) ?? 3
+        }
+        let spacing: CGFloat = horizontalSizeClass == .regular ? 20 : 16
+        return Array(repeating: GridItem(.flexible(), spacing: spacing, alignment: .top), count: max(2, min(count, maximum)))
     }
 
     @ViewBuilder
@@ -1441,6 +1536,7 @@ private struct SearchBookRow: View {
 
 private struct SettingsView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage("themeMode") private var themeMode = "0"
     @ScaledMetric(relativeTo: .body) private var rowHeight = 52
 
@@ -1454,6 +1550,9 @@ private struct SettingsView: View {
                         readingSection
                         rulesSection
                         settingSection("文件与存储") {
+                            settingLink("WebDAV 备份与恢复", icon: "icloud.and.arrow.up") {
+                                WebDAVBackupView()
+                            }
                             settingLink("文件管理", icon: "folder", showsSeparator: false) {
                                 FileManagementView()
                             }
@@ -1489,7 +1588,8 @@ private struct SettingsView: View {
             .accessibilityIdentifier("profile.scroll")
         }
         .background(ProfileTheme.canvas)
-        .navigationBarHidden(true)
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarHidden(horizontalSizeClass != .regular)
     }
 
     private func profileHeader(topInset: CGFloat) -> some View {
@@ -2197,6 +2297,7 @@ private struct ReadingPreferencesView: View {
     @AppStorage("paddingRight") private var paddingRight = 16.0
     @AppStorage("paddingTop") private var paddingTop = 6.0
     @AppStorage("paddingBottom") private var paddingBottom = 6.0
+    @AppStorage("ipadReadingColumnMaxWidth") private var ipadReadingColumnMaxWidth = 760.0
     @AppStorage("textBold") private var fontWeight = 0
     @AppStorage("titleMode") private var titleMode = 0
     @AppStorage("titleSize") private var titleSize = 0.0
@@ -2239,6 +2340,12 @@ private struct ReadingPreferencesView: View {
                 }
             }
             Section("正文边距") {
+                if UIDevice.current.userInterfaceIdiom == .pad {
+                    VStack {
+                        ReadingLabeledContent("iPad 最大列宽", value: "\(Int(ipadReadingColumnMaxWidth)) pt")
+                        Slider(value: $ipadReadingColumnMaxWidth, in: 600...1000, step: 20)
+                    }
+                }
                 paddingSlider("左边距", value: $paddingLeft)
                 paddingSlider("右边距", value: $paddingRight)
                 paddingSlider("上边距", value: $paddingTop)

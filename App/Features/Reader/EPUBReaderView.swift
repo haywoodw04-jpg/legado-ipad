@@ -254,6 +254,7 @@ struct EPUBReaderView: View {
     @AppStorage("epubScroll") private var scroll = false
     @AppStorage("epubPublisherStyles") private var publisherStyles = true
     @AppStorage("epubTheme") private var theme = "system"
+    @AppStorage("epubColumnCount") private var columnCount = "auto"
 
     init(book: Book, chapters: [BookChapter], initialIndex: Int, restoresSavedLocation: Bool,
          onReadText: @escaping (Int) -> Void) {
@@ -262,9 +263,31 @@ struct EPUBReaderView: View {
                                                          restoresSavedLocation: restoresSavedLocation))
     }
 
+    private var resolvedColumnCount: ColumnCount {
+        switch columnCount {
+        case "one": .one
+        case "two": .two
+        default: .auto
+        }
+    }
+
+    private var resolvedSpread: Spread {
+        switch columnCount {
+        case "one": .never
+        case "two": .always
+        default: .auto
+        }
+    }
+
     private var preferences: EPUBPreferences {
-        EPUBPreferences(fontSize: fontScale, publisherStyles: publisherStyles, scroll: scroll,
-                        theme: theme == "sepia" ? .sepia : (theme == "dark" || (theme == "system" && colorScheme == .dark) ? .dark : .light))
+        EPUBPreferences(
+            columnCount: resolvedColumnCount,
+            fontSize: fontScale,
+            publisherStyles: publisherStyles,
+            scroll: scroll,
+            spread: resolvedSpread,
+            theme: theme == "sepia" ? .sepia : (theme == "dark" || (theme == "system" && colorScheme == .dark) ? .dark : .light)
+        )
     }
 
     var body: some View {
@@ -288,6 +311,16 @@ struct EPUBReaderView: View {
             if model.showsControls, model.navigator != nil { bottomBar }
         }
         .background(Color(uiColor: .systemBackground))
+        .background {
+            ReaderKeyCommandHost(
+                isEnabled: !showsTOC && !showsSettings && !showsBookmarks && model.navigator != nil,
+                onPreviousPage: { Task { _ = await model.navigator?.goBackward() } },
+                onNextPage: { Task { _ = await model.navigator?.goForward() } }
+            )
+            .frame(width: 1, height: 1)
+            .opacity(0.001)
+            .allowsHitTesting(false)
+        }
         .navigationBarHidden(true)
         .readingTabBarHidden()
         .task {
@@ -429,9 +462,21 @@ struct EPUBReaderView: View {
     private var settingsSheet: some View {
         ReadingNavigationStack {
             Form {
-                Section("阅读方式") {
+                Section {
                     Toggle("滚动阅读", isOn: $scroll)
                     Toggle("使用原书排版", isOn: $publisherStyles)
+                    Picker("分栏排版", selection: $columnCount) {
+                        Text("自动（横屏双页）").tag("auto")
+                        Text("单页").tag("one")
+                        Text("双页").tag("two")
+                    }
+                    .disabled(scroll)
+                } header: {
+                    Text("阅读方式")
+                } footer: {
+                    Text(scroll
+                         ? "关闭「滚动阅读」后可在 iPad 横屏启用双页并排阅读。"
+                         : "选择「自动」时，iPad 横屏自动双页并排、竖屏单页显示；也可强制单页或双页。")
                 }
                 Section("字号") {
                     Slider(value: $fontScale, in: 0.7...2.0, step: 0.1)

@@ -2,7 +2,22 @@
 
 <img src="App/Assets.xcassets/BrandIcon.imageset/BrandIcon.png" width="128" height="128" alt="小浣熊阅读" />
 
-# 小浣熊阅读
+# 小浣熊阅读（iPad 专属优化版）
+
+> 本仓库（`haywoodw04-jpg/legado-ipad`）基于开源项目 [Aminark/legado-ios](https://github.com/Aminark/legado-ios)（GPL-3.0 许可）构建，在完整保留上游 GPL-3.0 协议、隐私零追踪及纯净 0 扩展架构的基础上，重点增强了 iPad 大屏阅读体验、TLS 安全默认配置、Android 兼容 WebDAV 备份/恢复与 GitHub Actions 免费云编译。
+
+## iPad 版专属增强
+
+- **安全默认加固**：默认关闭「忽略证书错误」（`ignoreCertificateErrors = false`），强制校验 HTTPS 证书；需要访问自签名/过期证书书源时仍可在「我的 → 其他设置」中手动开启。保持 **0 App Extensions / 0 额外 Entitlement / 单一 App ID**，适合 SideStore / AltStore / LiveContainer 自签安装。
+- **Android 兼容 WebDAV 备份与恢复**：入口位于「我的 → WebDAV 备份与恢复」，兼容安卓 Legado `backupYYYY-MM-DD.zip` 备份格式（书架、书源、替换净化规则、RSS 源、分组、书签），内置坚果云与 InfiniCLOUD 预设及自定义地址支持；**密码强制存于 iOS Keychain（`Security.framework`）**，绝不明文落盘，并具备同源重定向校验与 ZIP 安全边界检查。
+- **外接键盘翻页快捷键**：网文/TXT 分页与滚动阅读器、以及 Readium EPUB 阅读器均支持 `←`、`→`、`↑`、`↓`、`Space` 翻页，自动让位于搜索框/文本框/弹窗输入。
+- **EPUB 横屏双页并排阅读**：基于 Readium 3.8 `EPUBPreferences.columnCount` / `spread`，在 EPUB 设置中提供「自动 / 单页 / 双页」排版模式，默认「自动」（iPad 横屏双页、竖屏单页）。
+- **iPad 原生侧边栏与自适应大屏排版**：iPad 宽屏（iPadOS 16+）自动切换原生 `NavigationSplitView` 侧边栏（iOS 15 与 iPhone 优雅回退底部 `TabView`），书架网格按屏幕宽度自适应列数，阅读排版支持调节 iPad 最大列宽（`600pt ~ 1000pt`，默认 `760pt`），并显式声明支持多窗口分屏（`UIRequiresFullScreen = false`）与四向旋转。
+- **透明云编译（GitHub Actions）**：通过 [`.github/workflows/build-ipad-ipa.yml`](.github/workflows/build-ipad-ipa.yml) 在 `macos-15` 上从源码构建未签名 arm64 `.ipa`，自动执行单元测试与 IPA 合规校验（`UIDeviceFamily`、0 `.appex`、0 `_CodeSignature`、0 `embedded.mobileprovision`），并附带 `SHA256SUMS` 发布至 [GitHub Releases](https://github.com/haywoodw04-jpg/legado-ipad/releases)。
+
+---
+
+## 上游项目简介（Aminark/legado-ios）
 
 **搜书快一点，读书舒服一点。**
 

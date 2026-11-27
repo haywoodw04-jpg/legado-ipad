@@ -18,6 +18,7 @@ struct ReaderView: View {
     private var book: Book { model.book }
     @State private var sourceSwitchBook: Book?
     @StateObject private var speech = ReaderSpeechController()
+    @StateObject private var pageCommandBridge = ReaderPageCommandBridge()
     private enum ReaderSheet: String, Identifiable {
         case bookmarks, autoRead, appearance, search, settings, clickActions, editor
         var id: Self { self }
@@ -70,6 +71,7 @@ struct ReaderView: View {
     @AppStorage("paddingRight") private var paddingRight = 16.0
     @AppStorage("paddingTop") private var paddingTop = 6.0
     @AppStorage("paddingBottom") private var paddingBottom = 6.0
+    @AppStorage("ipadReadingColumnMaxWidth") private var ipadReadingColumnMaxWidth = 760.0
     @AppStorage("textBold") private var fontWeight = 0
     @AppStorage("textFont") private var fontPath = ""
     @AppStorage("readerFontRevision") private var fontRevision = 0
@@ -235,6 +237,14 @@ struct ReaderView: View {
         .background {
             ReaderInteractivePopEnabler()
                 .frame(width: 0, height: 0)
+            ReaderKeyCommandHost(
+                isEnabled: allowsKeyboardPageTurn,
+                onPreviousPage: { handleKeyboardPageTurn(-1) },
+                onNextPage: { handleKeyboardPageTurn(1) }
+            )
+            .frame(width: 1, height: 1)
+            .opacity(0.001)
+            .allowsHitTesting(false)
         }
         .statusBarHidden(hideStatusBar)
         .readingHomeIndicatorHidden(hideHomeIndicator)
@@ -655,7 +665,8 @@ struct ReaderView: View {
                     if readerPosition != resolved { readerPosition = resolved }
                 },
                 onRetainChapters: { model.retainContinuousChapters($0) },
-                onOpenComments: openChapterComments
+                onOpenComments: openChapterComments,
+                pageCommandBridge: pageCommandBridge
             )
         } else {
             readerTextConfiguration
@@ -761,8 +772,27 @@ struct ReaderView: View {
             onPageChanged: pageDidChange,
             onTapAction: handleTapAction,
             holdsDisplayedPage: waitingForChapter,
-            chapterGeneration: model.displayedChapterGeneration
+            chapterGeneration: model.displayedChapterGeneration,
+            pageCommandBridge: pageCommandBridge
         )
+    }
+
+    private var allowsKeyboardPageTurn: Bool {
+        !showsReaderMenu
+            && !showsTableOfContents
+            && activeSheet == nil
+            && sourceSwitchBook == nil
+            && chapterCommentsTarget == nil
+            && illustrationChapter == nil
+            && !waitingForChapter
+    }
+
+    private func handleKeyboardPageTurn(_ direction: Int) {
+        if model.hasImageContent {
+            moveChapter(direction)
+        } else {
+            pageCommandBridge.turnPage(direction)
+        }
     }
 
     @ViewBuilder private var readerMenuDismissOverlay: some View {
@@ -777,7 +807,9 @@ struct ReaderView: View {
     }
 
     private var readingColumnMaxWidth: CGFloat {
-        UIDevice.current.userInterfaceIdiom == .pad ? 760 : .greatestFiniteMagnitude
+        UIDevice.current.userInterfaceIdiom == .pad
+            ? CGFloat(min(max(ipadReadingColumnMaxWidth, 600), 1000))
+            : .greatestFiniteMagnitude
     }
 
     private var adjacentReadiness: Int {
@@ -1434,6 +1466,9 @@ struct ReaderView: View {
                 }
 
                 Section("正文边距") {
+                    if UIDevice.current.userInterfaceIdiom == .pad {
+                        valueSlider("iPad 最大列宽", value: $ipadReadingColumnMaxWidth, range: 600...1000, step: 20, format: { "\(Int($0)) pt" })
+                    }
                     valueSlider("左边距", value: $paddingLeft, range: 0...100, format: { "\(Int($0))" })
                     valueSlider("右边距", value: $paddingRight, range: 0...100, format: { "\(Int($0))" })
                     valueSlider("上边距", value: $paddingTop, range: 0...100, format: { "\(Int($0))" })
