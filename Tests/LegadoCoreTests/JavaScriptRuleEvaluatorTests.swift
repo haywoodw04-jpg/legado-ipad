@@ -564,7 +564,7 @@ struct JavaScriptRuleEvaluatorTests {
             result: .null,
             executionContext: .init(source: source)
         )
-        let parsed = try #require(JSONValue.decode(data: Data(encrypted.value.stringValue.utf8)))
+        let parsed = try JSONValue.decode(data: Data(encrypted.value.stringValue.utf8))
         guard case .object(let fields) = parsed else {
             Issue.record("Expected JSON object")
             return
