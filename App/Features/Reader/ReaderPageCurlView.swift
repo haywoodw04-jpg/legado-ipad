@@ -534,7 +534,8 @@ private final class ReaderCurlDocument {
     ) {
         self.paperBackgroundColor = paperBackgroundColor
         self.backgroundImage = backgroundImage
-        self.contentLength = c.text.utf16.count
+        let totalContentLength = c.text.utf16.count
+        self.contentLength = totalContentLength
 
         let effectiveColumnWidth = min(viewportSize.width, max(columnMaxWidth, 320))
         let sideMargin = max(0, (viewportSize.width - effectiveColumnWidth) / 2)
@@ -555,7 +556,8 @@ private final class ReaderCurlDocument {
         if !titlePrefix.isEmpty {
             rendered.append(NSAttributedString(string: titlePrefix, attributes: typography.headingAttributes))
         }
-        self.prefixLength = rendered.length
+        let headerPrefixLength = rendered.length
+        self.prefixLength = headerPrefixLength
         rendered.append(NSAttributedString(string: c.text, attributes: typography.bodyAttributes))
 
         let storage = NSTextStorage(attributedString: rendered)
@@ -598,8 +600,8 @@ private final class ReaderCurlDocument {
         self.textContainer = container
         self.pages = computed
         self.contentRanges = computed.map { page in
-            let start = max(page.characterRange.location - prefixLength, 0)
-            let end = min(page.characterRange.location + page.characterRange.length - prefixLength, contentLength)
+            let start = max(page.characterRange.location - headerPrefixLength, 0)
+            let end = min(page.characterRange.location + page.characterRange.length - headerPrefixLength, totalContentLength)
             return NSRange(location: start, length: max(end - start, 0))
         }
     }
