@@ -491,6 +491,19 @@ public struct JavaScriptRuleEvaluator: Sendable {
                 if (!text || '[{"-0123456789tfn'.indexOf(text.charAt(0)) < 0) return value;
                 return nativeParse(text);
               };
+              function installJSONToString(target) {
+                if (!target || typeof target !== 'object') return;
+                if (Array.isArray(target) && !target.some(function (item) { return item && typeof item === 'object'; })) return;
+                if (Object.prototype.hasOwnProperty.call(target, 'toString')) return;
+                Object.defineProperty(target, 'toString', {
+                  value: function () { return JSON.stringify(this); },
+                  configurable: true,
+                  writable: true
+                });
+              }
+              installJSONToString(result);
+              installJSONToString(src);
+              installJSONToString($);
             })();
             """)
 

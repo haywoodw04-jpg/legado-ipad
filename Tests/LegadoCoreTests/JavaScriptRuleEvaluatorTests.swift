@@ -603,6 +603,30 @@ struct JavaScriptRuleEvaluatorTests {
         let decoded = response.decodedText
         #expect(decoded.unicodeScalars.map { UInt8($0.value) } == Array(rawBytes))
     }
+
+    @Test func stringifiesJSONObjectResultAsValidJSONForStringAndJSONParse() throws {
+        let payload: JSONValue = .object([
+            "chapters": .array([
+                .object(["cid": .number(1), "title": .string("第一章")]),
+                .object(["cid": .number(2), "title": .string("第二章")])
+            ]),
+            "font": .object(["url": .string("/font.woff2")])
+        ])
+        let evaluator = JavaScriptRuleEvaluator()
+        let parsed = try evaluator.evaluate(
+            script: """
+                (function () {
+                  var j1 = JSON.parse(String(result));
+                  var j2 = String(src).charAt(0) === '{' ? JSON.parse(String(src)) : src;
+                  var keys = Object.keys(result).sort().join(',');
+                  return j1.chapters.length + ':' + j2.chapters[0].title + ':' + result.font.url + ':' + keys;
+                })()
+                """,
+            result: payload,
+            executionContext: .init()
+        )
+        #expect(parsed.value.stringValue == "2:第一章:/font.woff2:chapters,font")
+    }
 }
 
 private struct InactiveWebScriptNetworkMock: JavaScriptNetworkLoading {
