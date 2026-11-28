@@ -504,6 +504,105 @@ struct JavaScriptRuleEvaluatorTests {
         #expect(result.values.isEmpty)
         #expect(result.diagnostics.contains { $0.code == "rule.resource_limit" })
     }
+
+    @Test func allowsLargeJsLibAndRealControlFlowLoopsAndEval() throws {
+        var source = BookSource(bookSourceUrl: "https://large-lib.test", bookSourceName: "大脚本库源")
+        let padding = String(repeating: " ", count: 96 * 1_024)
+        source.jsLib = """
+            \(padding)
+            function decodeSample(text) {
+              var out = '';
+              var i = 0;
+              while (true) {
+                if (i >= text.length) break;
+                out += text.charAt(i);
+                i++;
+              }
+              for (;;) {
+                break;
+              }
+              return eval('"' + out + '"');
+            }
+            """
+        let evaluated = try JavaScriptRuleEvaluator().evaluate(
+            script: "decodeSample('hello') + ':' + source.key + ':' + source.tag",
+            result: .null,
+            executionContext: .init(source: source)
+        )
+        #expect(evaluated.value.stringValue == "hello:https://large-lib.test:大脚本库源")
+    }
+
+    @Test func supportsSymmetricCryptoStrResponseCacheAndLoginCheckJs() async throws {
+        var source = BookSource(bookSourceUrl: "https://crypto-source.test", bookSourceName: "加密源")
+        source.jsLib = """
+            function wrapBody(text) { return 'DECODED:' + text; }
+            """
+        source.loginCheckJs = """
+            let url = result.url()
+            let body = result.body()
+            if (url.includes('format=g2')) {
+              Packages.io.legado.app.help.http.StrResponse(url, body)
+            } else {
+              let data = java.base64DecodeToByteArray(body)
+              let iv = data.slice(0, 16)
+              let x = java.createSymmetricCrypto('AES/CBC/PKCS7Padding', java.strToBytes('0123456789abcdef0123456789abcdef'), iv)
+              body = x.decryptStr(data.slice(16, data.length))
+              Packages.io.legado.app.help.http.StrResponse(url, wrapBody(body))
+            }
+            """
+        let evaluator = JavaScriptRuleEvaluator()
+        let encrypted = try evaluator.evaluate(
+            script: """
+                cache.put('k1', 'v1', 60);
+                source.setVariable('sv1');
+                var iv = java.strToBytes('1234567890abcdef');
+                var crypto = java.createSymmetricCrypto('AES/CBC/PKCS7Padding', java.strToBytes('0123456789abcdef0123456789abcdef'), iv);
+                var cipherBytes = iv.concat(crypto.encrypt('secret-chapter'));
+                var payload = Packages.android.util.Base64.encodeToString(cipherBytes);
+                JSON.stringify({ payload: payload, cached: cache.get('k1'), variable: source.getVariable() });
+                """,
+            result: .null,
+            executionContext: .init(source: source)
+        )
+        let parsed = try #require(JSONValue.decode(data: Data(encrypted.value.stringValue.utf8)))
+        guard case .object(let fields) = parsed else {
+            Issue.record("Expected JSON object")
+            return
+        }
+        #expect(fields["cached"]?.stringValue == "v1")
+        #expect(fields["variable"]?.stringValue == "sv1")
+        let payload = try #require(fields["payload"]?.stringValue)
+
+        let encryptedURL = try #require(URL(string: "https://crypto-source.test/api-chapter-1"))
+        let decrypted = try await evaluator.evaluateLoginCheckAsync(
+            script: try #require(source.loginCheckJs),
+            response: .init(data: Data(payload.utf8), statusCode: 200, headers: [:], finalURL: encryptedURL),
+            executionContext: .init(baseURL: encryptedURL.absoluteString, source: source)
+        )
+        #expect(decrypted.decodedText == "DECODED:secret-chapter")
+
+        let passthroughURL = try #require(URL(string: "https://crypto-source.test/api-chapter-1?format=g2"))
+        let passthrough = try await evaluator.evaluateLoginCheckAsync(
+            script: try #require(source.loginCheckJs),
+            response: .init(data: Data("{\"ok\":true}".utf8), statusCode: 200, headers: [:], finalURL: passthroughURL),
+            executionContext: .init(baseURL: passthroughURL.absoluteString, source: source)
+        )
+        #expect(passthrough.decodedText == "{\"ok\":true}")
+    }
+
+    @Test func preservesLeadingBytesWhenExplicitISO88591CharsetRequested() throws {
+        let url = try #require(URL(string: "https://font.test/sample.woff2"))
+        let rawBytes = Data([0xEF, 0xBB, 0xBF, 0x77, 0x4F, 0x46, 0x32, 0xFF, 0xFE])
+        let response = HTTPResponse(
+            data: rawBytes,
+            statusCode: 200,
+            headers: [:],
+            finalURL: url,
+            requestedCharset: "ISO-8859-1"
+        )
+        let decoded = response.decodedText
+        #expect(decoded.unicodeScalars.map { UInt8($0.value) } == Array(rawBytes))
+    }
 }
 
 private struct InactiveWebScriptNetworkMock: JavaScriptNetworkLoading {

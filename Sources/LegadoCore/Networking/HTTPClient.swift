@@ -24,12 +24,14 @@ public struct HTTPResponse: Sendable {
     }
 
     public var decodedText: String {
-        let encoding = requestedCharset.flatMap(HTTPTextDecoder.encoding(named:))
+        let explicitEncoding = requestedCharset.flatMap(HTTPTextDecoder.encoding(named:))
+        let encoding = explicitEncoding
             ?? contentTypeCharset.flatMap(HTTPTextDecoder.encoding(named:))
             ?? HTTPTextDecoder.bomEncoding(data)
             ?? HTTPTextDecoder.htmlEncoding(data)
             ?? .utf8
-        if let value = String(data: HTTPTextDecoder.removingBOM(data), encoding: encoding) { return value }
+        let payload = explicitEncoding == .isoLatin1 ? data : HTTPTextDecoder.removingBOM(data)
+        if let value = String(data: payload, encoding: encoding) { return value }
         if encoding != .utf8, let value = String(data: HTTPTextDecoder.removingBOM(data), encoding: .utf8) { return value }
         return String(decoding: data, as: UTF8.self)
     }
@@ -884,6 +886,24 @@ public actor SourceNetworkPolicy {
             response.data = Data(original.data.map { String(format: "%02x", $0) }.joined().utf8)
             response.requestedCharset = "utf-8"
             return response
+        }
+        if !source.bookSourceUrl.hasPrefix("httpTts:"),
+           let loginCheck = source.loginCheckJs?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !loginCheck.isEmpty {
+            response = try await javaScript.evaluateLoginCheckAsync(
+                script: loginCheck,
+                response: response,
+                executionContext: .init(
+                    variables: response.requestVariables,
+                    baseURL: response.finalURL.absoluteString,
+                    key: prepared.key,
+                    page: prepared.page,
+                    source: source,
+                    book: prepared.book,
+                    chapter: prepared.chapter,
+                    rssArticle: prepared.rssArticle
+                )
+            )
         }
         guard let script = prepared.bodyJavaScript else { return response }
         let transformed = try await javaScript.evaluateAsync(

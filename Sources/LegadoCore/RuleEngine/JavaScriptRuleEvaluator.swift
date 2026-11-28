@@ -279,9 +279,19 @@ public struct JavaScriptRuleEvaluator: Sendable {
         }
     }
 
+    public func evaluateLoginCheckAsync(
+        script: String,
+        response: HTTPResponse,
+        executionContext: RuleExecutionContext
+    ) async throws -> HTTPResponse {
+        try await RuleExecutionWorker.run {
+            try evaluateLoginCheck(script: script, response: response, executionContext: executionContext)
+        }
+    }
+
     public init(
-        maximumScriptLength: Int = 64 * 1_024,
-        maximumResultLength: Int = 2 * 1_024 * 1_024,
+        maximumScriptLength: Int = 2 * 1_024 * 1_024,
+        maximumResultLength: Int = 4 * 1_024 * 1_024,
         networkLoader: any JavaScriptNetworkLoading = SynchronousJavaScriptNetworkLoader(),
         urlBuilder: LegadoURLBuilder = .init(),
         rssVariableStore: RSSVariableStore = .shared
@@ -461,6 +471,7 @@ public struct JavaScriptRuleEvaluator: Sendable {
         context.setObject(executionContext.page ?? 0, forKeyedSubscript: "page" as NSString)
         installJava(in: context, variables: box, result: result, executionContext: executionContext)
         installCookie(in: context)
+        installCache(in: context)
         installJavaImporterCompatibility(in: context)
         installSource(in: context, source: executionContext.source, variables: box)
         installBook(in: context, book: executionContext.book)
@@ -536,6 +547,174 @@ public struct JavaScriptRuleEvaluator: Sendable {
         try box.rssState?.commit()
         article?.ruleVariableState = box.rssState
         return .init(value: value, variables: box.values, rssArticle: article)
+    }
+
+    private func evaluateLoginCheck(
+        script: String,
+        response: HTTPResponse,
+        executionContext: RuleExecutionContext
+    ) throws -> HTTPResponse {
+        try executionContext.checkCancellation()
+        guard script.utf8.count <= maximumScriptLength else {
+            throw RuleEngineError.resourceLimit(rule: script, detail: "loginCheckJs 超过长度上限")
+        }
+        try rejectUnboundedExecution(script)
+
+        let originalBody = response.decodedText
+        let originalURL = response.finalURL.absoluteString
+        let box = JSVariableBox(executionContext.variables)
+        guard let context = JSContext(virtualMachine: JSVirtualMachine()) else {
+            throw RuleEngineError.invalidInput(rule: script, expected: "无法创建 JavaScriptCore 上下文")
+        }
+        var exceptionMessage: String?
+        var handlingException = false
+        context.exceptionHandler = { _, exception in
+            guard !handlingException else {
+                exceptionMessage = exceptionMessage ?? "JavaScript 异常（异常对象无法转换为文本）"
+                return
+            }
+            handlingException = true
+            defer { handlingException = false }
+            exceptionMessage = exception?.toString() ?? exceptionMessage ?? "未知 JavaScript 异常"
+            DiagnosticLog.shared.record(.error, category: "JS", message: exceptionMessage ?? "未知 JavaScript 异常")
+        }
+
+        context.setObject(originalBody, forKeyedSubscript: "src" as NSString)
+        context.setObject(originalURL, forKeyedSubscript: "baseUrl" as NSString)
+        context.setObject(executionContext.key ?? "", forKeyedSubscript: "key" as NSString)
+        context.setObject(executionContext.page ?? 0, forKeyedSubscript: "page" as NSString)
+        installJava(in: context, variables: box, result: .string(originalBody), executionContext: executionContext)
+        installCookie(in: context)
+        installCache(in: context)
+        installJavaImporterCompatibility(in: context)
+        installSource(in: context, source: executionContext.source, variables: box)
+        installBook(in: context, book: executionContext.book)
+        installChapter(in: context, chapter: executionContext.chapter)
+        _ = installRSSArticle(in: context, article: executionContext.rssArticle, variables: box)
+
+        let responsePayload: [String: Any] = [
+            "url": originalURL,
+            "body": originalBody,
+            "code": response.statusCode,
+            "headers": response.headers
+        ]
+        context.setObject(responsePayload, forKeyedSubscript: "__legadoRawResponse" as NSString)
+        context.evaluateScript("""
+            (function () {
+              var nativeParse = JSON.parse;
+              JSON.parse = function (value) {
+                if (typeof value !== 'string') return value;
+                var text = value;
+                if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+                text = text.trim();
+                if (!text || '[{"-0123456789tfn'.indexOf(text.charAt(0)) < 0) return value;
+                return nativeParse(text);
+              };
+              var raw = __legadoRawResponse;
+              function getHeader(name) {
+                var wanted = String(name || '').toLowerCase();
+                for (var key in raw.headers) {
+                  if (key.toLowerCase() === wanted) return raw.headers[key];
+                }
+                return null;
+              }
+              result = {
+                __legadoStrResponse: true,
+                url: function () { return raw.url; },
+                body: function () { return raw.body; },
+                code: function () { return raw.code; },
+                statusCode: function () { return raw.code; },
+                header: getHeader,
+                headers: function () { return { get: getHeader }; },
+                raw: function () {
+                  return {
+                    code: function () { return raw.code; },
+                    request: function () { return { url: function () { return raw.url; } }; }
+                  };
+                },
+                toString: function () { return raw.body; }
+              };
+              $ = result;
+              java.ruleUrl = raw.url;
+              if (typeof java.initUrl !== 'function') {
+                java.initUrl = function () { return result; };
+              }
+            })();
+            """)
+
+        if let library = executionContext.source?.jsLib?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !library.isEmpty {
+            guard library.utf8.count <= maximumScriptLength else {
+                throw RuleEngineError.resourceLimit(rule: library, detail: "书源 jsLib 超过长度上限")
+            }
+            try rejectUnboundedExecution(library)
+            context.evaluateScript(library)
+            if let exceptionMessage {
+                throw RuleEngineError.malformedRule(rule: library, detail: "书源 jsLib 执行失败：\(exceptionMessage)")
+            }
+        }
+
+        let evaluated = context.evaluateScript(script)
+        if let exceptionMessage {
+            throw RuleEngineError.malformedRule(rule: script, detail: "loginCheckJs 执行失败：\(exceptionMessage)")
+        }
+
+        var updated = response
+        updated.requestVariables = box.values
+        guard let evaluated, !evaluated.isUndefined, !evaluated.isNull else {
+            return updated
+        }
+
+        if evaluated.isObject,
+           let bodyProp = evaluated.forProperty("body"),
+           !bodyProp.isUndefined, !bodyProp.isNull {
+            let returnedBody: String?
+            if bodyProp.isString {
+                returnedBody = bodyProp.toString()
+            } else if bodyProp.isObject,
+                      let called = evaluated.invokeMethod("body", withArguments: []),
+                      !called.isUndefined, !called.isNull {
+                returnedBody = called.toString()
+            } else {
+                returnedBody = nil
+            }
+            let returnedURL: String?
+            if let urlProp = evaluated.forProperty("url"), !urlProp.isUndefined, !urlProp.isNull {
+                if urlProp.isString {
+                    returnedURL = urlProp.toString()
+                } else if urlProp.isObject,
+                          let calledURL = evaluated.invokeMethod("url", withArguments: []),
+                          !calledURL.isUndefined, !calledURL.isNull {
+                    returnedURL = calledURL.toString()
+                } else {
+                    returnedURL = nil
+                }
+            } else {
+                returnedURL = nil
+            }
+            if let returnedURL, returnedURL != originalURL,
+               let parsedURL = URL(string: returnedURL),
+               let scheme = parsedURL.scheme?.lowercased(), ["http", "https"].contains(scheme) {
+                updated.finalURL = parsedURL
+            }
+            if let returnedBody, returnedBody != originalBody {
+                let encoded = Data(returnedBody.utf8)
+                guard encoded.count <= maximumResultLength else {
+                    throw RuleEngineError.resourceLimit(rule: script, detail: "loginCheckJs 结果超过长度上限")
+                }
+                updated.data = encoded
+                updated.requestedCharset = "utf-8"
+            }
+        } else if evaluated.isString, let returnedBody = evaluated.toString(), returnedBody != originalBody {
+            let encoded = Data(returnedBody.utf8)
+            guard encoded.count <= maximumResultLength else {
+                throw RuleEngineError.resourceLimit(rule: script, detail: "loginCheckJs 结果超过长度上限")
+            }
+            updated.data = encoded
+            updated.requestedCharset = "utf-8"
+        }
+
+        return updated
     }
 
     private func installJava(
@@ -634,26 +813,26 @@ public struct JavaScriptRuleEvaluator: Sendable {
         }
         let maximumBytes = maximumResultLength
         let aesCBC: @convention(block) (Int, Any?, Any?, Any?) -> [Int]? = { operation, keyValue, ivValue, dataValue in
-            let key = Self.byteData(from: keyValue)
-            let iv = Self.byteData(from: ivValue)
-            let input = Self.byteData(from: dataValue)
-            guard [1, 2].contains(operation), [16, 24, 32].contains(key.count),
-                  iv.count == kCCBlockSizeAES128, input.count <= maximumBytes else { return nil }
-            var output = [UInt8](repeating: 0, count: input.count + kCCBlockSizeAES128)
-            let capacity = output.count
-            var written = 0
-            let status = key.withUnsafeBytes { keyBytes in
-                iv.withUnsafeBytes { ivBytes in
-                    input.withUnsafeBytes { inputBytes in
-                        CCCrypt(operation == 1 ? CCOperation(kCCEncrypt) : CCOperation(kCCDecrypt),
-                                CCAlgorithm(kCCAlgorithmAES), CCOptions(kCCOptionPKCS7Padding),
-                                keyBytes.baseAddress, key.count, ivBytes.baseAddress,
-                                inputBytes.baseAddress, input.count, &output, capacity, &written)
-                    }
-                }
-            }
-            guard status == kCCSuccess else { return nil }
-            return output.prefix(written).map { Int(Int8(bitPattern: $0)) }
+            Self.symmetricCrypt(
+                operation: operation,
+                mode: "CBC",
+                padding: "PKCS7PADDING",
+                key: Self.byteData(from: keyValue),
+                iv: Self.byteData(from: ivValue),
+                input: Self.byteData(from: dataValue),
+                maximumBytes: maximumBytes
+            )
+        }
+        let symmetricCryptBlock: @convention(block) (Int, String, String, Any?, Any?, Any?) -> [Int]? = { operation, mode, padding, keyValue, ivValue, dataValue in
+            Self.symmetricCrypt(
+                operation: operation,
+                mode: mode,
+                padding: padding,
+                key: Self.byteData(from: keyValue),
+                iv: Self.byteData(from: ivValue),
+                input: Self.byteData(from: dataValue),
+                maximumBytes: maximumBytes
+            )
         }
         let base64EncodeBytes: @convention(block) (Any?) -> String = { value in
             Self.byteData(from: value).base64EncodedString()
@@ -677,6 +856,7 @@ public struct JavaScriptRuleEvaluator: Sendable {
         context.setObject(utf8Bytes, forKeyedSubscript: "__legadoUTF8Bytes" as NSString)
         context.setObject(utf8String, forKeyedSubscript: "__legadoUTF8String" as NSString)
         context.setObject(aesCBC, forKeyedSubscript: "__legadoAESCBC" as NSString)
+        context.setObject(symmetricCryptBlock, forKeyedSubscript: "__legadoSymmetricCrypt" as NSString)
         context.setObject(base64EncodeBytes, forKeyedSubscript: "__legadoBase64EncodeBytes" as NSString)
         context.setObject(base64DecodeBytes, forKeyedSubscript: "__legadoBase64DecodeBytes" as NSString)
         context.setObject(hexEncodeBytes, forKeyedSubscript: "__legadoHexEncodeBytes" as NSString)
@@ -914,6 +1094,7 @@ public struct JavaScriptRuleEvaluator: Sendable {
         java?.setObject(logValue, forKeyedSubscript: "log" as NSString)
         java?.setObject(logValue, forKeyedSubscript: "logType" as NSString)
         java?.setObject(logValue, forKeyedSubscript: "toast" as NSString)
+        java?.setObject(logValue, forKeyedSubscript: "longToast" as NSString)
         java?.setObject(urlEncode, forKeyedSubscript: "encodeURI" as NSString)
         java?.setObject(getCookieHeader, forKeyedSubscript: "getCookieHeader" as NSString)
         java?.setObject(getCookieValue, forKeyedSubscript: "__getCookieValue" as NSString)
@@ -1015,6 +1196,57 @@ public struct JavaScriptRuleEvaluator: Sendable {
                 });
               };
               java.clearTtsCache = function () { return true; };
+              function toByteArray(value, preferDecodeString) {
+                if (value == null) return [];
+                if (Array.isArray(value)) return value;
+                var text = String(value);
+                if (!preferDecodeString) return java.strToBytes(text);
+                var trimmed = text.trim();
+                if (/^[0-9a-fA-F]+$/.test(trimmed) && trimmed.length >= 32 && trimmed.length % 32 === 0) {
+                  return java.hexDecodeToByteArray(trimmed);
+                }
+                return java.base64DecodeToByteArray(trimmed);
+              }
+              java.createSymmetricCrypto = function (transformation, key, iv) {
+                var parts = String(transformation || 'AES/ECB/PKCS7Padding').toUpperCase().split('/');
+                var mode = parts.length > 1 && parts[1] ? parts[1] : (iv ? 'CBC' : 'ECB');
+                var padding = parts.length > 2 && parts[2] ? parts[2] : 'PKCS7PADDING';
+                var keyBytes = toByteArray(key, false);
+                var ivBytes = iv == null ? [] : toByteArray(iv, false);
+                return {
+                  encrypt: function (data) {
+                    var result = __legadoSymmetricCrypt(1, mode, padding, keyBytes, ivBytes, toByteArray(data, false));
+                    if (!Array.isArray(result)) throw new Error('Symmetric encrypt failed: ' + transformation);
+                    return result;
+                  },
+                  encryptBase64: function (data) {
+                    return __legadoBase64EncodeBytes(this.encrypt(data));
+                  },
+                  encryptHex: function (data) {
+                    return __legadoHexEncodeBytes(this.encrypt(data)).toLowerCase();
+                  },
+                  decrypt: function (data) {
+                    var result = __legadoSymmetricCrypt(2, mode, padding, keyBytes, ivBytes, toByteArray(data, true));
+                    if (!Array.isArray(result)) throw new Error('Symmetric decrypt failed: ' + transformation);
+                    return result;
+                  },
+                  decryptStr: function (data) {
+                    return java.bytesToStr(this.decrypt(data));
+                  }
+                };
+              };
+              java.aesBase64DecodeToByteArray = function (str, key, transformation, iv) {
+                return java.createSymmetricCrypto(transformation || 'AES/CBC/PKCS5Padding', key, iv).decrypt(String(str || ''));
+              };
+              java.aesBase64DecodeToString = function (str, key, transformation, iv) {
+                return java.createSymmetricCrypto(transformation || 'AES/CBC/PKCS5Padding', key, iv).decryptStr(String(str || ''));
+              };
+              java.aesDecodeToString = function (data, key, transformation, iv) {
+                return java.createSymmetricCrypto(transformation || 'AES/CBC/PKCS5Padding', key, iv).decryptStr(data);
+              };
+              java.aesEncodeToBase64String = function (data, key, transformation, iv) {
+                return java.createSymmetricCrypto(transformation || 'AES/CBC/PKCS5Padding', key, iv).encryptBase64(data);
+              };
             })();
             """)
     }
@@ -1208,6 +1440,9 @@ public struct JavaScriptRuleEvaluator: Sendable {
         object?.setObject(getHeaderMap, forKeyedSubscript: "getHeaderMap" as NSString)
         object?.setObject(source?.bookSourceName ?? "", forKeyedSubscript: "bookSourceName" as NSString)
         object?.setObject(source?.bookSourceUrl ?? "", forKeyedSubscript: "bookSourceUrl" as NSString)
+        object?.setObject(source?.bookSourceUrl ?? "", forKeyedSubscript: "key" as NSString)
+        object?.setObject(source?.bookSourceName ?? "", forKeyedSubscript: "tag" as NSString)
+        object?.setObject(source?.bookSourceComment ?? "", forKeyedSubscript: "bookSourceComment" as NSString)
         object?.setObject(source?.bookSourceGroup ?? "", forKeyedSubscript: "bookSourceGroup" as NSString)
         object?.setObject(source?.bookSourceType ?? 0, forKeyedSubscript: "bookSourceType" as NSString)
         object?.setObject(source?.bookUrlPattern ?? "", forKeyedSubscript: "bookUrlPattern" as NSString)
@@ -1225,6 +1460,22 @@ public struct JavaScriptRuleEvaluator: Sendable {
             (function () {
               source.getKey = function () { return source.bookSourceUrl; };
               source.getTag = function () { return source.bookSourceName; };
+              source.getVariable = function () { return source.get('__source_variable__'); };
+              source.setVariable = function (value) { return source.put('__source_variable__', value == null ? '' : value); };
+              source.putVariable = function (value) { return source.setVariable(value); };
+              source.getLoginHeaderMap = function () {
+                var raw = source.getLoginHeader();
+                var map = {};
+                if (raw) {
+                  try {
+                    var parsed = JSON.parse(String(raw));
+                    if (parsed && typeof parsed === 'object') map = parsed;
+                  } catch (e) {}
+                }
+                map.get = function (key) { return map[String(key)]; };
+                map.put = function (key, value) { map[String(key)] = value; return value; };
+                return map;
+              };
               source.getLoginInfoMap = function () {
                 var map = source.__getLoginInfoMap() || {};
                 map.get = function (key) { return map[String(key)]; };
@@ -1589,12 +1840,88 @@ public struct JavaScriptRuleEvaluator: Sendable {
         return absolute.absoluteString
     }
 
+    private func installCache(in context: JSContext) {
+        let object = JSValue(newObjectIn: context)
+        let get: @convention(block) (String) -> Any? = { key in
+            JavaScriptRuntimeCache.shared.get(key)
+        }
+        let put: @convention(block) (String, Any?, Any?) -> Void = { key, value, saveTime in
+            guard let value, !(value is NSNull) else {
+                JavaScriptRuntimeCache.shared.delete(key)
+                return
+            }
+            let text = Self.stringify(value)
+            let seconds = Self.number(saveTime).map { Int($0) } ?? 0
+            JavaScriptRuntimeCache.shared.put(key, value: text, saveTimeSeconds: seconds)
+        }
+        let delete: @convention(block) (String) -> Void = { key in
+            JavaScriptRuntimeCache.shared.delete(key)
+        }
+        let getMemory: @convention(block) (String) -> Any? = { key in
+            JavaScriptRuntimeCache.shared.getMemory(key)
+        }
+        let putMemory: @convention(block) (String, Any?) -> Void = { key, value in
+            JavaScriptRuntimeCache.shared.putMemory(key, value: Self.stringify(value))
+        }
+        object?.setObject(get, forKeyedSubscript: "get" as NSString)
+        object?.setObject(put, forKeyedSubscript: "put" as NSString)
+        object?.setObject(delete, forKeyedSubscript: "delete" as NSString)
+        object?.setObject(delete, forKeyedSubscript: "deleteMemory" as NSString)
+        object?.setObject(getMemory, forKeyedSubscript: "getMemory" as NSString)
+        object?.setObject(putMemory, forKeyedSubscript: "putMemory" as NSString)
+        context.setObject(object, forKeyedSubscript: "cache" as NSString)
+    }
+
     private func rejectUnboundedExecution(_ script: String) throws {
         let compact = script.replacingOccurrences(of: #"\s+"#, with: "", options: .regularExpression).lowercased()
-        let rejected = ["while(true)", "while(1)", "for(;;)", "eval(", "functionconstructor("]
+        let rejected = ["while(true){}", "while(1){}", "for(;;){}", "while(true);", "while(1);", "for(;;);"]
         if let token = rejected.first(where: compact.contains) {
             throw RuleEngineError.resourceLimit(rule: script, detail: "JavaScript 包含未受控执行结构：\(token)")
         }
+    }
+
+    private static func symmetricCrypt(
+        operation: Int,
+        mode: String,
+        padding: String,
+        key: Data,
+        iv: Data,
+        input: Data,
+        maximumBytes: Int
+    ) -> [Int]? {
+        let normalizedMode = mode.uppercased()
+        let isECB = normalizedMode == "ECB"
+        let usePKCS7 = padding.uppercased() != "NOPADDING"
+        guard [1, 2].contains(operation), [16, 24, 32].contains(key.count),
+              input.count <= maximumBytes else { return nil }
+        if !isECB, iv.count != kCCBlockSizeAES128 { return nil }
+        var options: CCOptions = 0
+        if usePKCS7 { options |= CCOptions(kCCOptionPKCS7Padding) }
+        if isECB { options |= CCOptions(kCCOptionECBMode) }
+        var output = [UInt8](repeating: 0, count: input.count + kCCBlockSizeAES128)
+        let capacity = output.count
+        var written = 0
+        let status = key.withUnsafeBytes { keyBytes in
+            iv.withUnsafeBytes { ivBytes in
+                input.withUnsafeBytes { inputBytes in
+                    CCCrypt(
+                        operation == 1 ? CCOperation(kCCEncrypt) : CCOperation(kCCDecrypt),
+                        CCAlgorithm(kCCAlgorithmAES),
+                        options,
+                        keyBytes.baseAddress,
+                        key.count,
+                        isECB ? nil : ivBytes.baseAddress,
+                        inputBytes.baseAddress,
+                        input.count,
+                        &output,
+                        capacity,
+                        &written
+                    )
+                }
+            }
+        }
+        guard status == kCCSuccess else { return nil }
+        return output.prefix(written).map { Int(Int8(bitPattern: $0)) }
     }
 
     private static func stringify(_ value: Any?) -> String {
@@ -1761,13 +2088,28 @@ public struct JavaScriptRuleEvaluator: Sendable {
             parseBase64Binary: function (value) { return __legadoBase64DecodeBytes(NativeString(value)); },
             printHexBinary: function (bytes) { return __legadoHexEncodeBytes(checkedBytes(bytes)); }
           });
+          function StrResponse(url, body) {
+            var urlText = url == null ? '' : NativeString(url);
+            var bodyText = body == null ? '' : NativeString(body);
+            return {
+              __legadoStrResponse: true,
+              url: function () { return urlText; },
+              body: function () { return bodyText; },
+              raw: function () {
+                return { request: function () { return { url: function () { return urlText; } }; } };
+              },
+              toString: function () { return bodyText; }
+            };
+          }
+          javaClass('StrResponse', StrResponse);
           var packages = {
             javax: {
               crypto: { Mac: Mac, Cipher: Cipher, spec: { SecretKeySpec: SecretKeySpec, IvParameterSpec: IvParameterSpec } },
               xml: { bind: { DatatypeConverter: DatatypeConverter } }
             },
             java: { net: { URLEncoder: URLEncoder }, lang: { String: JavaString }, util: { Base64: Base64, Arrays: Arrays } },
-            android: { util: { Base64: Base64 } }
+            android: { util: { Base64: Base64 } },
+            io: { legado: { app: { help: { http: { StrResponse: StrResponse } } } } }
           };
           Object.freeze(packages.javax.crypto.spec);
           Object.freeze(packages.javax.crypto);
@@ -1780,6 +2122,11 @@ public struct JavaScriptRuleEvaluator: Sendable {
           Object.freeze(packages.java);
           Object.freeze(packages.android.util);
           Object.freeze(packages.android);
+          Object.freeze(packages.io.legado.app.help.http);
+          Object.freeze(packages.io.legado.app.help);
+          Object.freeze(packages.io.legado.app);
+          Object.freeze(packages.io.legado);
+          Object.freeze(packages.io);
           global.Packages = Object.freeze(packages);
           global.JavaImporter = Object.freeze(function () {
             var imported = Object.create(null);
@@ -1921,5 +2268,55 @@ public final class BookSourceRuntimeStore: @unchecked Sendable {
 
     private func persistentKey(sourceID: String, key: String) -> String {
         key == "loginHeader" ? "loginHeader_\(sourceID)" : "v_\(sourceID)_\(key)"
+    }
+}
+
+final class JavaScriptRuntimeCache: @unchecked Sendable {
+    static let shared = JavaScriptRuntimeCache()
+
+    private struct Entry {
+        var value: String
+        var expiresAt: Date?
+    }
+
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:]
+    private var memoryEntries: [String: String] = [:]
+
+    func get(_ key: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = entries[key] else { return nil }
+        if let expiresAt = entry.expiresAt, expiresAt <= Date() {
+            entries.removeValue(forKey: key)
+            return nil
+        }
+        return entry.value
+    }
+
+    func put(_ key: String, value: String, saveTimeSeconds: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        let expiresAt = saveTimeSeconds > 0 ? Date().addingTimeInterval(TimeInterval(saveTimeSeconds)) : nil
+        entries[key] = Entry(value: value, expiresAt: expiresAt)
+    }
+
+    func delete(_ key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        entries.removeValue(forKey: key)
+        memoryEntries.removeValue(forKey: key)
+    }
+
+    func getMemory(_ key: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return memoryEntries[key]
+    }
+
+    func putMemory(_ key: String, value: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        memoryEntries[key] = value
     }
 }
