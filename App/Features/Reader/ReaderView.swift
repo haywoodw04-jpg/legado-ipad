@@ -519,14 +519,18 @@ struct ReaderView: View {
             .background(backgroundColor.ignoresSafeArea())
         } else {
             VStack(spacing: 0) {
-                if headerVisible { readerTipBar(isHeader: true) }
+                if headerVisible {
+                    readerTipBar(isHeader: true)
+                        .frame(maxWidth: readingColumnMaxWidth)
+                }
                 readerSurface
                     .transaction { $0.animation = nil }
                     .allowsHitTesting(!waitingForChapter)
                     .accessibilityHidden(waitingForChapter)
                 readerFooter
+                    .frame(maxWidth: readingColumnMaxWidth)
             }
-            .frame(maxWidth: readingColumnMaxWidth)
+            .frame(maxWidth: usesFullWidthCurlSurface ? .infinity : readingColumnMaxWidth)
             .frame(maxWidth: .infinity)
             .overlay {
                 if waitingForChapter, model.isWaitingForSource || model.onlineSourceID == nil {
@@ -668,9 +672,24 @@ struct ReaderView: View {
                 onOpenComments: openChapterComments,
                 pageCommandBridge: pageCommandBridge
             )
+        } else if pageAnimation == 2 && themeMode != "3" {
+            ReaderPageCurlView(
+                configuration: readerTextConfiguration,
+                paperBackgroundColor: resolvedStyle.background,
+                backgroundImage: activeBackgroundImage,
+                canGoPreviousChapter: model.canGoPrevious,
+                canGoNextChapter: model.canGoNext,
+                previousChapterTitle: model.previousChapterTitle,
+                nextChapterTitle: model.nextChapterTitle,
+                columnMaxWidth: readingColumnMaxWidth
+            )
         } else {
             readerTextConfiguration
         }
+    }
+
+    private var usesFullWidthCurlSurface: Bool {
+        !model.hasImageContent && pageAnimation == 2 && themeMode != "3"
     }
 
     private var readerTextConfiguration: ReaderTextView {
@@ -1460,6 +1479,8 @@ struct ReaderView: View {
                     }
                     Text(pageAnimation == 3
                          ? "滚动模式连续滚动；其余模式按整屏翻页。左右滑动或点击左右三分之一区域翻页，点击中间区域打开菜单。"
+                         : pageAnimation == 2
+                         ? "仿真模式支持手指拖动真实水平卷页与左右点击翻页，点击中间区域打开菜单。"
                          : "当前模式按整屏翻页；左右滑动或点击左右三分之一区域翻页，点击中间区域打开菜单。")
                         .font(.caption)
                         .foregroundStyle(.secondary)

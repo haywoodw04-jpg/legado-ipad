@@ -346,6 +346,8 @@ final class ReaderViewModel: ObservableObject {
     var nextChapter: BookChapter? { nextReadableChapter(after: currentIndex) }
     var canGoPrevious: Bool { navigationIndex(direction: -1) != nil }
     var canGoNext: Bool { navigationIndex(direction: 1) != nil }
+    var previousChapterTitle: String? { navigationIndex(direction: -1).map { chapters[$0].title } }
+    var nextChapterTitle: String? { navigationIndex(direction: 1).map { chapters[$0].title } }
     var hasPreviousWindow: Bool { previousLoadedIndex != nil }
     var hasContinuationWindow: Bool { continuationLoadedIndex != nil }
     var canEditContent: Bool { source != nil }

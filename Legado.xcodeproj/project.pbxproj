@@ -142,6 +142,7 @@
 		1D1000000000000000000001 /* WebDAVSyncService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D2000000000000000000001 /* WebDAVSyncService.swift */; };
 		1D1000000000000000000002 /* WebDAVBackupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D2000000000000000000002 /* WebDAVBackupView.swift */; };
 		1D1000000000000000000003 /* ReaderKeyboardSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D2000000000000000000003 /* ReaderKeyboardSupport.swift */; };
+		1D1000000000000000000004 /* ReaderPageCurlView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D2000000000000000000004 /* ReaderPageCurlView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -279,6 +280,7 @@
 		1D2000000000000000000001 /* WebDAVSyncService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebDAVSyncService.swift; sourceTree = "<group>"; };
 		1D2000000000000000000002 /* WebDAVBackupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebDAVBackupView.swift; sourceTree = "<group>"; };
 		1D2000000000000000000003 /* ReaderKeyboardSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderKeyboardSupport.swift; sourceTree = "<group>"; };
+		1D2000000000000000000004 /* ReaderPageCurlView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderPageCurlView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -395,6 +397,7 @@
 				EB2000000000000000000003 /* EPUBIllustrationsView.swift */,
 				C01700000000000000000002 /* ReaderComicView.swift */,
 				1D2000000000000000000003 /* ReaderKeyboardSupport.swift */,
+				1D2000000000000000000004 /* ReaderPageCurlView.swift */,
 			);
 			path = Features/Reader;
 			sourceTree = "<group>";
@@ -864,6 +867,7 @@
 				1D1000000000000000000001 /* WebDAVSyncService.swift in Sources */,
 				1D1000000000000000000002 /* WebDAVBackupView.swift in Sources */,
 				1D1000000000000000000003 /* ReaderKeyboardSupport.swift in Sources */,
+				1D1000000000000000000004 /* ReaderPageCurlView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -936,7 +940,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 35;
 				DEVELOPMENT_ASSET_PATHS = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
@@ -957,7 +961,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 35;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
